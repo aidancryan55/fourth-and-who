@@ -44,41 +44,48 @@ const QS={},QI={};for(const m of['all','current']){QS[m]=buildQ(m);QI[m]=Object.
 
 /* ---------- state ---------- */
 const HUE=['#c8322b','#2456b8','#e8e8e8','#5a2d91'],CPU=['Coach Hank','Blitz','Mo Chains','Audible Al','Big Lou','Tex','Coach Rita'];
-let S=null,secret=null,me=0,isHost=true,peer=null,conn=null,links={},cpuT=0,clock=0,shownLen=-1,opt=store.get('opt',{mode:'current',diff:'1',goal:'3',help:'0'}),tab='q',cat='Position',turnAt=0,turnKey='';
-const SECS=45,token=(()=>{try{return sessionStorage.fawT||(sessionStorage.fawT=Math.random().toString(36).slice(2))}catch{return Math.random().toString(36).slice(2)}})();
+let S=null,me=0,myPick=null,isHost=true,peer=null,conn=null,links={},cpuT=0,opt=store.get('opt2',{mode:'current',diff:'1',goal:'1',help:'0'}),tab='q',cat='Position',tgt=-1,turnAt=0,turnKey='';
+const SECS=45,PICK=75,token=(()=>{try{return sessionStorage.fawT||(sessionStorage.fawT=Math.random().toString(36).slice(2))}catch{return Math.random().toString(36).slice(2)}})();
 const pool=()=>POOLS[S.mode],online=()=>!!S?.room;
-const seat=(name,kind)=>({name,kind,score:0});
-function fits(log=S.log){const P=pool();let c=P.map((_,i)=>i);for(const l of log){if(l.k==='q'){const f=QI[S.mode][l.id].f;c=c.filter(i=>!!f(P[i])===l.a)}else if(l.k==='g'&&!l.a)c=c.filter(i=>i!==l.i)}return c}
+const seat=(name,kind)=>({name,kind,score:0,pick:null,out:false});
+const foes=(s,all)=>[0,1,2,3].filter(t=>t!==s&&(all||!S.seats[t].out));
+/* players who could still be seat t's secret pick, going by the public answers */
+function fits(t,log=S.log){const P=pool();let c=P.map((_,i)=>i);for(const l of log){if(l.k==='q'&&l.a[t]!=null){const f=QI[S.mode][l.id].f,a=l.a[t];c=c.filter(i=>!!f(P[i])===a)}else if(l.k==='g'&&l.t===t&&!l.a)c=c.filter(i=>i!==l.i)}return c}
+const knows=(id,s)=>foes(s).every(t=>S.log.some(l=>l.k==='q'&&l.id===id&&l.a[t]!=null));
 function newGame(room){const n=($('nm').value.trim()||'Player 1').slice(0,14);store.set('name',n);
  const c=CPU.slice().sort(()=>Math.random()-.5);
- S={phase:room?'lobby':'play',room:room||'',mode:opt.mode,diff:+opt.diff,goal:+opt.goal,help:+opt.help,round:0,starter:rnd(4),turn:0,log:[],seats:[seat(n,'human'),...c.slice(0,3).map(x=>seat(x,'cpu'))]};me=0;isHost=true}
-function startRound(){const P=pool(),used=store.get('used-'+S.mode,[]);let i;do i=rnd(P.length);while(used.includes(P[i].n));
- store.set('used-'+S.mode,[P[i].n,...used].slice(0,80));secret=i;
- if(S.champ!=null){S.seats.forEach(s=>s.score=0);S.round=0}
- Object.assign(S,{phase:'play',round:S.round+1,log:[],reveal:null,winner:null,champ:null,starter:(S.starter+1)%4});S.turn=S.starter;sync()}
+ S={phase:room?'lobby':'pick',room:room||'',mode:opt.mode,diff:+opt.diff,goal:+opt.goal,help:+opt.help,round:0,starter:rnd(4),turn:0,log:[],seats:[seat(n,'human'),...c.slice(0,3).map(x=>seat(x,'cpu'))]};me=0;isHost=true}
+function startRound(){if(S.champ!=null){S.seats.forEach(s=>s.score=0);S.round=0}
+ S.seats.forEach(s=>{s.out=false;s.pick=s.kind==='cpu'?rnd(pool().length):null});
+ Object.assign(S,{phase:'pick',round:S.round+1,log:[],winner:null,champ:null,starter:(S.starter+1)%4,pickEnd:Date.now()+PICK*1000});S.turn=S.starter;sync()}
 
 /* ---------- host rules ---------- */
-function act(s,m){if(!isHost||!S||S.phase!=='play'||s!==S.turn)return;const P=pool();
- if(m.t==='q'){const q=QI[S.mode][m.id];if(!q||S.log.some(l=>l.k==='q'&&l.id===m.id))return;S.log.push({s,k:'q',id:q.id,a:!!q.f(P[secret])})}
- else if(m.t==='g'){const i=m.i;if(!Number.isInteger(i)||!P[i]||S.log.some(l=>l.k==='g'&&l.i===i))return;const a=i===secret;S.log.push({s,k:'g',i,a});
-  if(a){S.phase='over';S.winner=s;S.reveal=secret;if(++S.seats[s].score>=S.goal)S.champ=s;return sync()}}
+function lockIn(s,i){const z=S.seats[s];if(S.phase!=='pick'||z.pick!=null||!Number.isInteger(i)||!pool()[i])return;z.pick=i;kick();sync()}
+function kick(){if(S.phase==='pick'&&S.seats.every(z=>z.pick!=null))S.phase='play'}
+function act(s,m){if(!isHost||!S||!m)return;if(m.t==='pick')return lockIn(s,m.i);
+ if(S.phase!=='play'||s!==S.turn)return;const P=pool();
+ if(m.t==='q'){const q=QI[S.mode][m.id];if(!q||knows(q.id,s))return;S.log.push({s,k:'q',id:q.id,a:S.seats.map((z,t)=>t===s||z.out?null:!!q.f(P[z.pick]))})}
+ else if(m.t==='g'){const{i,to:t}=m;if(!Number.isInteger(i)||!P[i]||!foes(s).includes(t)||S.log.some(l=>l.k==='g'&&l.t===t&&l.i===i))return;const a=S.seats[t].pick===i;S.log.push({s,k:'g',t,i,a});
+  if(a){S.seats[t].out=true;const up=[0,1,2,3].filter(x=>!S.seats[x].out);
+   if(up.length===1){S.phase='over';S.winner=up[0];if(++S.seats[up[0]].score>=S.goal)S.champ=up[0];return sync()}}}
  else S.log.push({s,k:'p'});
- S.turn=(S.turn+1)%4;sync()}
-function cpuMove(){const P=pool(),Q=QS[S.mode],d=S.diff;let log=S.log;
- if(d===0)log=log.filter(l=>l.k==='g'||Math.random()<.8);
- let c=fits(log);const wrong=new Set(S.log.filter(l=>l.k==='g').map(l=>l.i));c=c.filter(i=>!wrong.has(i));if(!c.length)c=fits();
- const n=c.length;if(n<=[3,2,3][d]||(d===0&&n<14&&Math.random()<.25))return{t:'g',i:pick(c)};
- const asked=new Set(S.log.filter(l=>l.k==='q').map(l=>l.id));
- const r=Q.filter(q=>!asked.has(q.id)).map(q=>({q,v:Math.abs(c.reduce((a,i)=>a+(q.f(P[i])?1:0),0)/n-.5)})).filter(x=>x.v<.5).sort((a,b)=>a.v-b.v);
- if(!r.length)return{t:'g',i:pick(c)};
- const ok=r.filter(x=>x.v<=[.44,.3,.12][d]);return{t:'q',id:(ok.length?pick(ok):r[0]).q.id}}
-function drive(){clearTimeout(cpuT);if(!isHost||!S||S.phase!=='play')return;const s=S.turn,len=S.log.length,rd=S.round,ok=()=>S&&S.phase==='play'&&S.turn===s&&S.log.length===len&&S.round===rd;
- if(S.seats[s].kind==='cpu')cpuT=setTimeout(()=>ok()&&act(s,cpuMove()),len?2300:1400);
+ do S.turn=(S.turn+1)%4;while(S.seats[S.turn].out);sync()}
+function cpuMove(s){const P=pool(),Q=QS[S.mode],d=S.diff,log=d?S.log:S.log.filter(l=>l.k==='g'||Math.random()<.85);
+ const T=foes(s).map(t=>{const dead=new Set(S.log.filter(l=>l.k==='g'&&l.t===t).map(l=>l.i));let c=fits(t,log).filter(i=>!dead.has(i));if(!c.length)c=fits(t);return{t,c}}).sort((a,b)=>a.c.length-b.c.length),{t,c}=T[0],n=c.length;
+ if(n<=[3,2,3][d]||(d===0&&n<14&&Math.random()<.25))return{t:'g',to:t,i:pick(c)};
+ const split=(q,c)=>{const p=c.reduce((a,i)=>a+(q.f(P[i])?1:0),0)/c.length;return Math.min(p,1-p)*2};
+ const r=Q.map(q=>({q,v:T.reduce((a,x)=>a+split(q,x.c)*(x===T[0]?1.5:1),0)/(T.length+.5)})).filter(x=>x.v>0&&!knows(x.q.id,s)).sort((a,b)=>b.v-a.v);
+ if(!r.length)return{t:'g',to:t,i:pick(c)};
+ const ok=r.filter(x=>x.v>=r[0].v*[.35,.7,.92][d]);return{t:'q',id:pick(ok).q.id}}
+function drive(){clearTimeout(cpuT);if(!isHost||!S)return;
+ if(S.phase==='pick'){if(online())cpuT=setTimeout(()=>{if(S?.phase!=='pick')return;S.seats.forEach(z=>z.pick??=rnd(pool().length));kick();sync()},Math.max(0,S.pickEnd-Date.now()+800));return}
+ if(S.phase!=='play')return;const s=S.turn,len=S.log.length,rd=S.round,ok=()=>S&&S.phase==='play'&&S.turn===s&&S.log.length===len&&S.round===rd;
+ if(S.seats[s].kind==='cpu')cpuT=setTimeout(()=>ok()&&act(s,cpuMove(s)),S.seats.some(z=>z.kind==='human'&&!z.out)?(len?2600:1500):1100);
  else if(online())cpuT=setTimeout(()=>ok()&&act(s,{t:'p'}),SECS*1000+800)}
-function sync(){if(isHost)for(const id in links)send(links[id].c,{t:'s',S:pub(),me:links[id].s});render();drive()}
-const pub=()=>({...S,seats:S.seats.map(({name,kind,score})=>({name,kind,score}))});
+function sync(){if(isHost){for(const id in links)send(links[id].c,{t:'s',S:pub(),me:links[id].s,mine:S.seats[links[id].s].pick});myPick=S.seats[0].pick}render();drive()}
+const pub=()=>({...S,seats:S.seats.map(({name,kind,score,pick,out})=>({name,kind,score,out,ready:pick!=null,rev:out||S.phase==='over'?pick:null}))});
 const send=(c,m)=>{try{c?.open&&c.send(m)}catch{}};
-function mine(m){if(S.phase!=='play'||S.turn!==me)return;isHost?act(me,m):send(conn,{t:'a',m})}
+function mine(m){if(m.t==='pick'?S.phase!=='pick'||myPick!=null:S.phase!=='play'||S.turn!==me)return;isHost?act(me,m):send(conn,{t:'a',m})}
 
 /* ---------- online ---------- */
 const ID=c=>'fourth-and-who-'+c,fail=t=>{leave();$('err').textContent=t};
@@ -93,57 +100,67 @@ function hostRoom(tries=0){$('err').textContent='Opening a room…';const code=m
    if(m.t==='hi'&&!L){const tk=String(m.token).slice(0,40);let s=S.seats.findIndex(x=>x.token===tk);if(s<0)s=S.seats.findIndex(x=>x.kind==='cpu'&&!x.token);if(s<0)s=S.seats.findIndex(x=>x.kind==='cpu');
     if(s<0){send(c,{t:'full'});return}
     for(const k in links)if(links[k].s===s){links[k].c.close();delete links[k]}
-    const z=S.seats[s];if(z.token!==tk)z.score=0;Object.assign(z,{name:String(m.name||'Guest').trim().slice(0,14)||'Guest',kind:'human',token:tk});links[id]={c,s,at:Date.now()};sync()}
+    const z=S.seats[s];if(z.token!==tk){z.score=0;if(S.phase==='pick')z.pick=null}Object.assign(z,{name:String(m.name||'Guest').trim().slice(0,14)||'Guest',kind:'human',token:tk});links[id]={c,s,at:Date.now()};sync()}
    else if(L){L.at=Date.now();if(m.t==='a'&&m.m)act(L.s,m.m);else if(m.t==='bye')drop(id)}});
   c.on('close',()=>drop(id))})}
-function drop(id){const L=links[id];if(!L||!S)return;delete links[id];const z=S.seats[L.s];z.kind='cpu';if(!/ \(CPU\)$/.test(z.name))z.name+=' (CPU)';sync()}
+function drop(id){const L=links[id];if(!L||!S)return;delete links[id];const z=S.seats[L.s];z.kind='cpu';if(!/ \(CPU\)$/.test(z.name))z.name+=' (CPU)';if(S.phase==='pick'&&z.pick==null){z.pick=rnd(pool().length);kick()}sync()}
 function joinRoom(code){code=code.trim().toUpperCase();if(!/^[A-Z]{4}$/.test(code)){$('err').textContent='Room codes are 4 letters.';return}
  const name=($('nm').value.trim()||'Guest').slice(0,14);store.set('name',name);$('err').textContent='Joining '+code+'…';isHost=false;
  const p=peer=new Peer();let got=false;setTimeout(()=>{if(peer===p&&!got)fail('That room did not answer. Check the code, or ask your friend to open a new room.')},15000);
  p.on('error',e=>{if(peer===p&&!got)fail(perr(e))});
  p.on('open',()=>{if(peer!==p||conn)return;const c=conn=p.connect(ID(code),{reliable:true});c.seen=Date.now();
   c.on('open',()=>send(c,{t:'hi',name,token}));
-  c.on('data',m=>{if(conn!==c)return;c.seen=Date.now();if(m.t==='full')return fail('That room already has four people.');if(m.t==='s'){got=true;$('err').textContent='';S=m.S;me=m.me;render()}});
+  c.on('data',m=>{if(conn!==c)return;c.seen=Date.now();if(m.t==='full')return fail('That room already has four people.');if(m.t==='s'){got=true;$('err').textContent='';S=m.S;me=m.me;myPick=m.mine;render()}});
   c.on('close',()=>{if(conn===c)fail('The connection to the room closed. Join again with code '+code+' to get your seat back.')})})}
 setInterval(()=>{const now=Date.now();if(isHost)for(const id in links){send(links[id].c,{t:'hb'});if(now-links[id].at>30000){links[id].c.close();drop(id)}}
  else if(conn&&S){send(conn,{t:'hb'});if(now-conn.seen>30000)fail('Lost the room. Join again with the same code to get your seat back.')}},5000);
-function leave(){clearTimeout(cpuT);if(!isHost)send(conn,{t:'bye'});const p=peer;peer=conn=null;links={};S=null;secret=null;isHost=true;turnKey='';if(p)setTimeout(()=>p.destroy(),200);render()}
+function leave(){clearTimeout(cpuT);if(!isHost)send(conn,{t:'bye'});const p=peer;peer=conn=null;links={};S=null;myPick=null;isHost=true;turnKey='';if(p)setTimeout(()=>p.destroy(),200);render()}
 
 /* ---------- drawing ---------- */
 const helmet=c=>`<svg viewBox="0 0 100 80" aria-hidden="true"><ellipse cx="50" cy="75" rx="36" ry="4" fill="#0003"/><path d="M12 48C8 20 28 4 50 5c22 0 36 15 37 34l-22 3c-4 1-5 5-4 9l2 12-22 7C24 72 14 64 12 48Z" fill="${c}"/><path d="M12 48c2 16 12 24 29 22l22-7-1-5C40 66 22 62 12 48Z" fill="#0003"/><path d="M27 17c8-7 17-8 25-7" stroke="#fff9" stroke-width="5" stroke-linecap="round" fill="none"/><path d="M48 5c10 6 16 18 17 36" stroke="#fff" stroke-width="6" fill="none"/><circle cx="45" cy="47" r="5" fill="#0006"/><path d="M63 46h28c2 9-1 18-6 24L63 63M62 55h29M78 46l-1 21" stroke="#30363a" stroke-width="4.5" fill="none" stroke-linejoin="round"/></svg>`;
 const mystery=(j,c='#1d3b6e')=>`<svg viewBox="0 0 100 138" role="img" aria-label="${j==null?'Hidden player':'Jersey '+j}"><defs><linearGradient id="sk" x2="0" y2="1"><stop stop-color="#9fd0ea"/><stop offset="1" stop-color="#e5f3f6"/></linearGradient></defs><path fill="url(#sk)" d="M0 0h100v138H0z"/><path d="M0 104q50-14 100 0v34H0z" fill="#2c8a4b"/><path d="M8 138c0-34 10-52 32-56h20c22 4 32 22 32 56Z" fill="${c}"/><path d="M70 85c14 8 22 25 22 53H76Z" fill="#0003"/><g transform="translate(16 14) scale(.72)"><path d="M12 48C8 20 28 4 50 5c22 0 36 15 37 34l-22 3c-4 1-5 5-4 9l2 12-22 7C24 72 14 64 12 48Z" transform="translate(-2 8) scale(1.1)" fill="${c}"/><path d="M66 58h30c2 9-1 20-6 26L66 76M65 67h31" stroke="#30363a" stroke-width="5" fill="none"/></g><text x="49" y="124" text-anchor="middle" font-family="Saira Condensed,Impact,sans-serif" font-weight="800" font-size="38" fill="#fff">${j==null?'?':j}</text></svg>`;
-const txt=l=>l.k==='q'?QI[S.mode][l.id].t:l.k==='g'?pool()[l.i].n+'?':'Passed';
-function render(){const on=!!S,ph=S?.phase;$('menu').hidden=on;$('lobby').hidden=ph!=='lobby';$('play').hidden=!(ph==='play'||ph==='over');$('quit').hidden=!on;
- $('seats').innerHTML=(S?S.seats:['You','CPU','CPU','CPU'].map(n=>({name:n,score:null}))).map((s,i)=>`<div class="seat ${ph==='play'&&S.turn===i?'on':''}">${helmet(HUE[i])}<b title="${esc(s.name)}">${esc(s.name)}${on&&i===me?' (you)':''}</b><small>${s.score==null?'':ph==='lobby'?(s.kind==='cpu'?'Open seat':'Ready'):s.score+(s.score===1?' win':' wins')}</small></div>`).join('');
- if(!S){$('info').textContent='';$('card').innerHTML=mystery();$('who').textContent='Four seats, one hidden NFL player';$('say').textContent='Quarterback? NFC East? Won a Super Bowl?';$('stamp').innerHTML='<span class="st y">Yes</span> <span class="st n">No</span>';$('bar').style.width=0;shownLen=-1;return}
- $('info').textContent=(S.mode==='all'?'All-time':'Current')+(S.round?', round '+S.round:'')+', first to '+S.goal;
- if(ph==='lobby'){$('card').innerHTML=mystery();$('who').textContent='Waiting in the tunnel';$('say').textContent=S.seats.filter(s=>s.kind==='human').length+' of 4 here';$('stamp').innerHTML='';$('code').textContent=S.room;$('start').hidden=!isHost;$('lmsg').textContent=isHost?'Send friends the code. Start whenever you like: CPUs take any open seats, and late friends can still jump in.':'You are in. The game begins when '+S.seats[0].name+' starts it.';return}
- const L=S.log.at(-1),P=pool(),over=ph==='over',my=!over&&S.turn===me;
- const key=[S.round,S.log.length,ph].join();if(key!==turnKey){turnKey=key;turnAt=Date.now();$('stamp').innerHTML=L&&L.k!=='p'?`<span class="st ${L.a?'y':'n'}">${L.a?'Yes':'No'}</span>`:'';
-  if(my&&S.log.length){tab='q'}if(!S.log.length){tab='q';cat='Position';$('qi').value='';$('ni').value=''}}
- $('card').innerHTML=over?mystery(P[S.reveal].j,HUE[S.winner]==='#e8e8e8'?'#5b6670':HUE[S.winner]):mystery();
- $('who').textContent=L?S.seats[L.s].name+(L.k==='q'?' asked':L.k==='g'?' named':''):'Round '+S.round;$('say').textContent=L?txt(L):'Who is he? '+S.seats[S.turn].name+(S.turn===me?', you start.':' starts.');
- const c=fits();$('left').textContent=over?'':c.length+' of '+P.length+' players still fit.'+(S.help?' '+(c.length<=15?c.map(i=>P[i].n).join(', '):'Names appear at 15.'):'');
- $('log').innerHTML=S.log.map(l=>`<li><span>${esc(txt(l))}<small>${esc(S.seats[l.s].name)}</small></span>${l.k==='p'?'<span class="tag p">Pass</span>':`<span class="tag ${l.a?'y':'n'}">${l.a?'Yes':'No'}</span>`}</li>`).reverse().join('')||'<li>No clues yet.</li>';
+const yn=a=>`<span class="tag ${a?'y':'n'}">${a?'Yes':'No'}</span>`,nameOf=i=>S.seats[i].name,letters=s=>s.toLowerCase().replace(/[^a-z ]/g,'').trim();
+function render(){const on=!!S,ph=S?.phase,P=on&&pool(),L=S?.log.at(-1);$('menu').hidden=on;$('lobby').hidden=ph!=='lobby';$('pick').hidden=ph!=='pick';$('play').hidden=!(ph==='play'||ph==='over');$('quit').hidden=!on;
+ const rev=i=>isHost?(S.seats[i].out||ph==='over'?S.seats[i].pick:null):S.seats[i].rev,ready=i=>isHost?S.seats[i].pick!=null:S.seats[i].ready;
+ $('seats').innerHTML=(S?S.seats:['You','Rival','Rival','Rival'].map(n=>({name:n}))).map((s,i)=>{let a='',b='';
+  if(ph==='lobby')a=s.kind==='cpu'?'Open seat':'Ready';else if(ph==='pick')a=ready(i)?'Locked in':'Picking';
+  else if(on){a=rev(i)!=null?(s.out?'Out: ':'')+P[rev(i)].n:i===me?'Yours: '+P[myPick]?.n:fits(i).length+' left';if(S.goal>1)a+=`<br>${s.score} ${s.score===1?'win':'wins'}`;
+   if(ph==='play'&&L)b=L.k==='q'?(L.a[i]==null?(L.s===i?'<span class="tag p">Asked</span>':''):yn(L.a[i])):L.k==='g'&&L.t===i?yn(L.a):L.k==='p'&&L.s===i?'<span class="tag p">Passed</span>':''}
+  const[x,y]=a.split('<br>');return`<div class="seat ${ph==='play'&&S.turn===i?'on':''} ${s.out?'out':''}"><div class="ans">${b}</div>${helmet(HUE[i])}<b title="${esc(s.name)}">${on&&i===me?'You':esc(s.name)}</b><small>${esc(x)}${y?'<br>'+y:''}</small></div>`}).join('');
+ const hue=HUE[me]==='#e8e8e8'?'#5b6670':HUE[me];
+ $('card').innerHTML=on&&myPick!=null&&ph!=='lobby'?mystery(P[myPick].j,hue):mystery();
+ if(!S){$('info').textContent='';$('who').textContent='Everyone picks a secret NFL player';$('say').textContent='Quarterback? NFC East? Won a Super Bowl?';$('stamp').innerHTML='';turnKey='';return}
+ $('info').textContent=(S.mode==='all'?'All-time':'Current')+(S.round&&S.goal>1?', round '+S.round+', first to '+S.goal:'');
+ if(ph==='lobby'){$('who').textContent='Waiting in the tunnel';$('say').textContent=S.seats.filter(s=>s.kind==='human').length+' of 4 here';$('stamp').innerHTML='';$('code').textContent=S.room;$('start').hidden=!isHost;$('lmsg').textContent=isHost?'Send friends the code. Start whenever you like: CPUs take any open seats, and late friends can still jump in.':'You are in. The game begins when '+nameOf(0)+' starts it.';return}
+ const over=ph==='over',my=ph==='play'&&S.turn===me,key=[S.round,S.log.length,ph].join();
+ if(key!==turnKey){const fresh=!turnKey||turnKey.split(',')[0]!==String(S.round);turnKey=key;turnAt=Date.now();$('stamp').innerHTML=L?.k==='g'?`<span class="st ${L.a?'y':'n'}">${L.a?(over?'Yes, game over':'Yes, '+(L.t===me?'you are':esc(nameOf(L.t))+' is')+' out'):'No'}</span>`:'';
+  if(my&&S.log.length)tab='q';if(fresh){tab='q';cat='Position';tgt=-1;$('qi').value=$('ni').value=$('pi').value=''}}
+ if(ph==='pick'){$('who').textContent=myPick==null?'Keep it secret':'Your player';$('say').textContent=myPick==null?'Pick your player':P[myPick].n;$('pickbox').hidden=myPick!=null;$('pmsg').textContent=myPick==null?'The other three will try to work out who you chose.':'Locked in. Waiting for '+S.seats.map((s,i)=>ready(i)?'':s.name).filter(Boolean).join(', ')+'.';picks();return}
+ const who=i=>i===me?'You':nameOf(i),whose=i=>i===me?'your':nameOf(i)+"'s";
+ $('who').textContent=!L?'Everyone is locked in':L.k==='q'?who(L.s)+' asked everyone':L.k==='g'?who(L.s)+' named '+whose(L.t)+' player':who(L.s);
+ $('say').textContent=!L?(S.turn===me?'You ask first':nameOf(S.turn)+' asks first'):L.k==='q'?QI[S.mode][L.id].t:L.k==='g'?P[L.i].n+'?':'Passed';
+ if(!foes(me,true).includes(tgt)||(S.seats[tgt].out&&ph==='play'))tgt=foes(me)[0]??foes(me,true)[0];
  $('end').hidden=!over;$('act').hidden=over;
- if(over){const x=P[S.reveal],w=S.seats[S.winner].name,aw=[x.hof&&'Hall of Fame',x.mvp&&'NFL MVP',x.sbm&&'Super Bowl MVP',x.he&&'Heisman',x.s&&x.s+(x.s>1?' Super Bowl wins':' Super Bowl win')].filter(Boolean);
-  $('end').innerHTML=`<h2>${S.champ!=null?esc(w)+(S.winner===me?' (you)':'')+' takes the game':S.winner===me?'You got him':esc(w)+' got him'}: ${esc(x.n)}</h2><dl><dt>Position</dt><dd>${PN[x.p]}</dd><dt>Teams</dt><dd>${x.t.map(t=>TN[t]).join(', ')}</dd><dt>College</dt><dd>${esc(x.c)}</dd><dt>Draft</dt><dd>${x.r?(x.o?'First overall':'Round '+x.r):'Undrafted'}</dd><dt>Years</dt><dd>${x.a} to ${x.z===2026?'now':x.z}</dd>${aw.length?`<dt>Honors</dt><dd>${aw.join(', ')}</dd>`:''}</dl>${isHost?`<button class="go" id="next">${S.champ!=null?'New game':'Next round'}</button>`:`<p>Waiting for ${esc(S.seats[0].name)} to start the next round.</p>`}`;
-  if(isHost)$('next').onclick=startRound;return}
- $('turnmsg').textContent=my?'Your turn. Ask one question or name him.':S.seats[S.turn].name+' is up.'+((S.turn+1)%4===me?' You are next.':'');
- $('pass').disabled=!my;$('act').classList.toggle('wait',!my);panel(my)}
-function panel(my=S&&S.phase==='play'&&S.turn===me){if(!S)return;for(const b of $('tab').children)b.setAttribute('aria-pressed',b.dataset.v===tab);$('pq').hidden=tab!=='q';$('pn').hidden=tab!=='n';
+ if(over){$('end').innerHTML=`<h2>${S.winner===me?'You are':esc(nameOf(S.winner))+' is'} the last one standing</h2><ul class="cards">${S.seats.map((s,i)=>{const x=P[rev(i)];return`<li>${mystery(x.j,HUE[i]==='#e8e8e8'?'#5b6670':HUE[i])}<div><small>${i===me?'You':esc(s.name)}</small><b>${esc(x.n)}</b><span>${PN[x.p]}, ${x.t.map(t=>TN[t]).join(', ')}</span></div></li>`}).join('')}</ul>${isHost?`<button class="go" id="next">${S.champ!=null?'Play again':'Next round'}</button>`:`<p>Waiting for ${esc(nameOf(0))} to start the next one.</p>`}`;if(isHost)$('next').onclick=startRound}
+ else{$('turnmsg').textContent=S.seats[me].out?'You are out. '+nameOf(S.turn)+' is up.':my?'Your turn. Ask everyone one question, or name one rival\'s player.':nameOf(S.turn)+' is up.';$('pass').disabled=!my;$('act').classList.toggle('wait',!my);panel(my)}
+ clues()}
+const segs=()=>foes(me,true).map(i=>`<button data-t="${i}" aria-pressed="${i===tgt}" ${S.seats[i].out?'disabled':''}>${esc(nameOf(i))}</button>`).join('');
+function clues(){const P=pool(),c=fits(tgt),z=S.seats[tgt];$('tg').innerHTML=segs();
+ $('left').textContent=z.out||S.phase==='over'?'':c.length+' of '+P.length+' players still fit '+z.name+'.'+(S.help?' '+(c.length<=15?c.map(i=>P[i].n).join(', '):'Names appear at 15.'):'');
+ const seen=new Set();$('log').innerHTML=S.log.map(l=>{if(l.k==='q'&&l.a[tgt]!=null&&!seen.has(l.id)){seen.add(l.id);return`<li><span>${esc(QI[S.mode][l.id].t)}</span>${yn(l.a[tgt])}</li>`}if(l.k==='g'&&l.t===tgt)return`<li><span>${esc(P[l.i].n)}?</span>${yn(l.a)}</li>`;return''}).reverse().join('')||'<li>No clues yet.</li>'}
+function picks(){const n=letters($('pi').value);$('ps').innerHTML=pool().map((x,i)=>[x,i]).filter(([x])=>!n||letters(x.n).includes(n)||(PN[x.p]+' '+x.t.map(t=>TN[t]).join(' ')).toLowerCase().includes(n)).sort((a,b)=>a[0].n<b[0].n?-1:1).map(([x,i])=>`<button data-p="${i}">${esc(x.n)}<small>${PN[x.p]}, ${TN[x.ct||x.t[0]]}</small></button>`).join('')||'<p>Nobody by that name in this mode.</p>'}
+function panel(my=S&&S.phase==='play'&&S.turn===me){if(!S||S.phase!=='play')return;for(const b of $('tab').children)b.setAttribute('aria-pressed',b.dataset.v===tab);$('pq').hidden=tab!=='q';$('pn').hidden=tab!=='n';$('tn').innerHTML=segs();
  const Q=QS[S.mode],f=$('qi').value.toLowerCase().replace(/[?.]/g,'').trim(),cats=[...new Set(Q.map(q=>q.cat))].sort((a,b)=>ORD.indexOf(a)-ORD.indexOf(b));
  $('cats').innerHTML=cats.map(c=>`<button data-c="${c}" aria-pressed="${!f&&c===cat}">${c}</button>`).join('');
- const ws=f.split(/\s+/),A={};S.log.forEach(l=>{if(l.k==='q')A[l.id]=l.a});
- let list=f?Q.filter(q=>ws.every(w=>(' '+q.k).includes(w.length<3?' '+w:w))):Q.filter(q=>q.cat===cat);
- $('qs').innerHTML=list.map(q=>`<button data-q="${esc(q.id)}" ${q.id in A||!my?'disabled':''}>${esc(q.cat==='College'?'College: '+q.t:q.t)}${q.id in A?`<i>${A[q.id]?'Yes':'No'}</i>`:''}</button>`).join('')||'<p>No question like that. Try a position, team, division, college, draft round or award.</p>';
- const n=$('ni').value.toLowerCase().replace(/[^a-z ]/g,'').trim(),g=new Set(S.log.filter(l=>l.k==='g').map(l=>l.i));
- $('ns').innerHTML=n.length<2?'<p>Type at least two letters.</p>':pool().map((x,i)=>[x.n,i]).filter(([a])=>a.toLowerCase().replace(/[^a-z ]/g,'').includes(n)).slice(0,24).map(([a,i])=>`<button data-n="${i}" ${g.has(i)||!my?'disabled':''}>${esc(a)}${g.has(i)?' (no)':''}</button>`).join('')||'<p>Nobody by that name in this mode.</p>'}
+ const ws=f.split(/\s+/),list=f?Q.filter(q=>ws.every(w=>(' '+q.k).includes(w.length<3?' '+w:w))):Q.filter(q=>q.cat===cat);
+ $('qs').innerHTML=list.map(q=>{const k=knows(q.id,me);return`<button data-q="${esc(q.id)}" ${k||!my?'disabled':''}>${esc(q.cat==='College'?'College: '+q.t:q.t)}${k?'<i>Asked</i>':''}</button>`}).join('')||'<p>No question like that. Try a position, team, division, college, draft round or award.</p>';
+ const n=letters($('ni').value),g=new Set(S.log.filter(l=>l.k==='g'&&l.t===tgt).map(l=>l.i));
+ $('ns').innerHTML=n.length<2?'<p>Type at least two letters.</p>':pool().map((x,i)=>[x.n,i]).filter(([a])=>letters(a).includes(n)).slice(0,24).map(([a,i])=>`<button data-n="${i}" ${g.has(i)||!my?'disabled':''}>${esc(a)}${g.has(i)?' (no)':''}</button>`).join('')||'<p>Nobody by that name in this mode.</p>'}
 const ORD=['Position','Team','Career','Draft','Awards','College','Body','Jersey','Name'];
-setInterval(()=>{const t=S&&online()&&S.phase==='play'&&S.seats[S.turn].kind==='human';$('bar').style.width=t?Math.max(0,100-(Date.now()-turnAt)/SECS/10)+'%':0},250);
+setInterval(()=>{const pk=S?.phase==='pick',t=S&&online()&&(pk||S.phase==='play'&&S.seats[S.turn].kind==='human');$('bar').style.width=t?Math.max(0,100-(Date.now()-turnAt)/(pk?PICK:SECS)/10)+'%':0},250);
 
 /* ---------- controls ---------- */
-for(const k in opt){const g=$('o-'+k);if(!g)continue;const d=()=>{for(const b of g.children)b.setAttribute('aria-pressed',b.dataset.v===String(opt[k]))};d();g.onclick=e=>{const v=e.target.dataset.v;if(v){opt[k]=v;store.set('opt',opt);d()}}}
+for(const k in opt){const g=$('o-'+k);if(!g)continue;const d=()=>{for(const b of g.children)b.setAttribute('aria-pressed',b.dataset.v===String(opt[k]))};d();g.onclick=e=>{const v=e.target.dataset.v;if(v){opt[k]=v;store.set('opt2',opt);d()}}}
 $('nm').value=store.get('name','');
 $('solo').onclick=()=>{$('err').textContent='';newGame();startRound()};$('host').onclick=()=>{if(!peer)hostRoom()};$('jf').onsubmit=e=>{e.preventDefault();if(!peer)joinRoom($('jc').value)};
 $('start').onclick=startRound;$('quit').onclick=()=>{$('err').textContent='';leave()};
@@ -152,7 +169,9 @@ $('tab').onclick=e=>{if(e.target.dataset.v){tab=e.target.dataset.v;panel();(tab=
 $('cats').onclick=e=>{if(e.target.dataset.c){cat=e.target.dataset.c;$('qi').value='';panel()}};
 $('qi').oninput=$('ni').oninput=()=>panel();
 $('qs').onclick=e=>{const b=e.target.closest('[data-q]');if(b&&!b.disabled){$('qi').value='';mine({t:'q',id:b.dataset.q})}};
-$('ns').onclick=e=>{const b=e.target.closest('[data-n]');if(b&&!b.disabled){$('ni').value='';mine({t:'g',i:+b.dataset.n})}};
+$('ns').onclick=e=>{const b=e.target.closest('[data-n]');if(b&&!b.disabled){$('ni').value='';mine({t:'g',to:tgt,i:+b.dataset.n})}};
+$('ps').onclick=e=>{const b=e.target.closest('[data-p]');if(b)mine({t:'pick',i:+b.dataset.p})};$('pi').oninput=picks;$('rand').onclick=()=>mine({t:'pick',i:rnd(pool().length)});
+$('tg').onclick=$('tn').onclick=e=>{if(e.target.dataset.t){tgt=+e.target.dataset.t;panel();clues()}};
 $('pass').onclick=()=>mine({t:'p'});
 if(typeof Peer==='undefined'||window.claude||/claude/.test(location.hostname))$('online').innerHTML='<p>This copy plays against CPUs only. Online rooms need the version on its own website.</p>';
 else if(/^#[A-Za-z]{4}$/.test(location.hash))$('jc').value=location.hash.slice(1).toUpperCase();
